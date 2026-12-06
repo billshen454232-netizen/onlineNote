@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>SyncPad — 实时同步共享记事本</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- 移动端侧边栏遮罩 -->
+    <div id="sidebarOverlay" class="overlay hidden" aria-hidden="true"></div>
+
+    <!-- 左侧多记事本边栏 -->
+    <aside id="sidebar" class="sidebar" aria-label="记事本列表">
+      <div class="sidebar-header">
+        <div class="brand">
+          <span class="brand-dot" aria-hidden="true"></span>
+          <span class="brand-name">SyncPad</span>
+        </div>
+        <button id="newNoteBtn" class="btn btn-primary btn-sm" title="新建记事本">+ 新建</button>
+      </div>
+
+      <div class="sidebar-search">
+        <input id="noteSearch" type="search" placeholder="搜索记事本…" autocomplete="off" />
+      </div>
+
+      <div id="noteList" class="note-list" role="listbox" aria-label="所有记事本"></div>
+
+      <div class="sidebar-footer">
+        <div class="online-pill" id="onlineBadge" title="当前连接到此服务的总设备数">
+          <span class="pulse-dot"></span>
+          <span id="onlineCountText">连接中…</span>
+        </div>
+        <button id="shareBtnSidebar" class="btn btn-ghost btn-sm" title="查看多端同步地址">多端连接</button>
+      </div>
+    </aside>
+
+    <!-- 右侧主编辑区 -->
+    <main class="workspace">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button id="toggleSidebarBtn" class="icon-btn" title="展开/收起侧边栏" aria-label="展开或收起侧边栏">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+          </button>
+          <input
+            id="noteTitleInput"
+            class="title-input"
+            type="text"
+            placeholder="记事本标题…"
+            maxlength="80"
+            aria-label="记事本标题"
+          />
+          <span id="syncStatus" class="status-badge status-connecting" role="status" aria-live="polite">
+            <span class="status-dot"></span>
+            <span id="syncStatusText">连接中</span>
+          </span>
+        </div>
+
+        <div class="topbar-actions">
+          <button id="saveNowBtn" class="btn btn-ghost btn-sm" title="立即保存并创建快照 (Ctrl+S)">保存</button>
+          <button id="copyAllBtn" class="btn btn-ghost btn-sm" title="复制全文">复制</button>
+          <button id="historyBtn" class="btn btn-ghost btn-sm" title="查看历史快照">历史</button>
+          <button id="shareBtn" class="btn btn-accent btn-sm" title="查看其他设备访问链接">多端同步</button>
+          <button id="fontToggleBtn" class="icon-btn" title="切换等宽/无衬线字体" aria-label="切换字体">Aa</button>
+          <button id="themeToggleBtn" class="icon-btn" title="切换深色/浅色主题" aria-label="切换主题">
+            <svg id="themeIconSun" class="hidden" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+            <svg id="themeIconMoon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+          </button>
+          <button id="moreMenuBtn" class="icon-btn" title="更多操作" aria-label="更多操作">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="5" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="12" cy="19" r="1"/></svg>
+          </button>
+        </div>
+
+        <!-- 更多菜单浮层 -->
+        <div id="moreMenu" class="dropdown-menu hidden" role="menu">
+          <button id="exportTxtBtn" class="dropdown-item" role="menuitem">导出为 .txt 文件</button>
+          <button id="exportMdBtn" class="dropdown-item" role="menuitem">导出为 .md 文件</button>
+          <button id="importFileBtn" class="dropdown-item" role="menuitem">导入本地文本文件…</button>
+          <div class="dropdown-divider"></div>
+          <button id="clearNoteBtn" class="dropdown-item danger" role="menuitem">清空当前内容</button>
+          <button id="deleteNoteBtn" class="dropdown-item danger" role="menuitem">删除此记事本</button>
+        </div>
+        <input id="fileImportInput" type="file" accept=".txt,.md,.json,.csv,.log,text/*" class="hidden" />
+      </header>
+
+      <!-- 实时协同输入提示条 -->
+      <div id="typingBanner" class="typing-banner hidden" aria-live="polite">
+        <span class="typing-dots"><span></span><span></span><span></span></span>
+        <span id="typingBannerText">其他设备正在编辑…</span>
+      </div>
+
+      <!-- 主编辑文本域 -->
+      <div class="editor-container">
+        <textarea
+          id="editor"
+          class="editor"
+          spellcheck="false"
+          placeholder="在这里直接输入任何文字，自动保存并实时同步到所有打开该网页的设备…"
+          aria-label="记事本正文"
+        ></textarea>
+      </div>
+
+      <!-- 底部状态栏 -->
+      <footer class="statusbar">
+        <div class="status-left">
+          <span id="statsChars">0 字</span>
+          <span class="sep">·</span>
+          <span id="statsLines">1 行</span>
+          <span class="sep">·</span>
+          <span id="noteOnlineText">1 台设备正在查看</span>
+        </div>
+        <div class="status-right">
+          <span id="versionInfo">v1</span>
+          <span class="sep">·</span>
+          <span id="lastSavedText">未保存</span>
+        </div>
+      </footer>
+    </main>
+  </div>
+
+  <!-- 多端同步弹窗 -->
+  <div id="shareModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="shareModalTitle">
+    <div class="modal">
+      <div class="modal-header">
+        <h2 id="shareModalTitle">多端实时同步连接</h2>
+        <button class="icon-btn modal-close" data-close="shareModal" aria-label="关闭">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-desc">
+          在手机、平板或其他电脑的浏览器中打开下方任意地址（需在同一 Wi-Fi / 局域网，或已部署到公网），即可实时同步当前记事本：
+        </p>
+        <div id="shareUrlList" class="url-list"></div>
+        <div class="modal-tip">
+          <strong>提示：</strong>如果其他设备无法访问局域网地址，请检查当前电脑防火墙是否放行端口 <code id="sharePortText">3000</code>。
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 历史快照弹窗 -->
+  <div id="historyModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="historyModalTitle">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <h2 id="historyModalTitle">历史版本快照</h2>
+        <button class="icon-btn modal-close" data-close="historyModal" aria-label="关闭">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-desc">系统会在大幅删改、每隔一段时间编辑或按 Ctrl+S 时自动保留快照，防止误删。</p>
+        <div id="historyList" class="history-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 口令验证弹窗（仅当服务端启用 ACCESS_TOKEN 时显示） -->
+  <div id="authModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="authModalTitle">
+    <div class="modal">
+      <div class="modal-header">
+        <h2 id="authModalTitle">需要访问口令</h2>
+      </div>
+      <div class="modal-body">
+        <p class="modal-desc">此 SyncPad 服务已开启访问口令保护，请输入口令继续同步。</p>
+        <form id="authForm" class="auth-form">
+          <input id="authTokenInput" type="password" placeholder="输入 ACCESS_TOKEN…" required autocomplete="current-password" />
+          <button type="submit" class="btn btn-primary">进入记事本</button>
+        </form>
+        <p id="authErrorText" class="error-text hidden"></p>
+      </div>
+    </div>
+  </div>
+
+  <!-- 轻提示 Toast -->
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
