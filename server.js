@@ -199,6 +199,9 @@ function pushHistorySnapshot(note, content, version, reason = 'auto') {
 }
 
 function getLanUrls() {
+  if (HOST === '127.0.0.1' || HOST === '::1' || HOST === 'localhost') {
+    return [];
+  }
   const urls = [`http://localhost:${PORT}`];
   const interfaces = os.networkInterfaces();
   for (const list of Object.values(interfaces)) {
@@ -356,10 +359,11 @@ async function handleApi(req, res, urlObj) {
 
   if (pathname === '/api/info' && method === 'GET') {
     const authorized = checkAuth(req, urlObj);
+    const lanUrls = authorized ? getLanUrls() : [];
     sendJson(res, 200, {
       serverTime: Date.now(),
-      port: PORT,
-      urls: authorized ? getLanUrls() : [],
+      port: lanUrls.length > 0 ? PORT : null,
+      urls: lanUrls,
       authRequired: Boolean(ACCESS_TOKEN),
       authorized,
       onlineCount: sseClients.size,
