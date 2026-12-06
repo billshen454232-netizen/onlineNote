@@ -5,6 +5,29 @@
   const TITLE_DEBOUNCE_MS = 350;
   const TYPING_THROTTLE_MS = 1400;
   const TYPING_HIDE_MS = 2400;
+  const LOCAL_STORAGE_KEY = 'syncpad:local-notes:v1';
+
+  const buildConfig = (typeof window !== 'undefined' && window.SYNCPAD_CONFIG) || {};
+
+  function normalizeBaseUrl(raw) {
+    return String(raw || '').trim().replace(/\/+$/, '');
+  }
+
+  function resolveInitialApiBase() {
+    const queryApi = new URLSearchParams(location.search).get('api');
+    if (queryApi !== null) {
+      const cleaned = normalizeBaseUrl(queryApi);
+      if (cleaned) {
+        localStorage.setItem('syncpad:apiBase', cleaned);
+      } else {
+        localStorage.removeItem('syncpad:apiBase');
+      }
+      return cleaned;
+    }
+    const saved = normalizeBaseUrl(localStorage.getItem('syncpad:apiBase'));
+    if (saved) return saved;
+    return normalizeBaseUrl(buildConfig.apiBaseUrl);
+  }
 
   const clientId =
     (typeof crypto !== 'undefined' && crypto.randomUUID)
@@ -55,6 +78,8 @@
   const clearNoteBtn = $('clearNoteBtn');
   const deleteNoteBtn = $('deleteNoteBtn');
 
+  const localModeBanner = $('localModeBanner');
+  const openBackendConfigBtn = $('openBackendConfigBtn');
   const typingBanner = $('typingBanner');
   const typingBannerText = $('typingBannerText');
   const editor = $('editor');
@@ -67,7 +92,14 @@
 
   const shareModal = $('shareModal');
   const shareUrlList = $('shareUrlList');
+  const sharePortTip = $('sharePortTip');
   const sharePortText = $('sharePortText');
+  const backendModeTag = $('backendModeTag');
+  const backendConfigForm = $('backendConfigForm');
+  const backendUrlInput = $('backendUrlInput');
+  const backendTokenInput = $('backendTokenInput');
+  const clearBackendBtn = $('clearBackendBtn');
+
   const historyModal = $('historyModal');
   const historyList = $('historyList');
   const authModal = $('authModal');
@@ -78,6 +110,8 @@
 
   // Application state
   const state = {
+    apiBase: resolveInitialApiBase(),
+    localMode: false,
     accessToken: localStorage.getItem('syncpad:token') || new URLSearchParams(location.search).get('token') || '',
     notes: [],
     currentNoteId: getInitialNoteId(),
@@ -102,6 +136,10 @@
     localStorage.setItem('syncpad:token', state.accessToken);
   }
 
+  function apiUrl(path) {
+    return `${state.apiBase}${path}`;
+  }
+
   function getInitialNoteId() {
     const pathMatch = location.pathname.match(/^\/n\/([a-zA-Z0-9_-]{1,64})$/);
     if (pathMatch) return pathMatch[1];
@@ -113,17 +151,99 @@
   function updateUrlForNote(noteId) {
     const url = new URL(location.href);
     if (noteId === 'default') {
-      url.pathname = '/';
       url.searchParams.delete('note');
     } else {
-      url.pathname = '/';
       url.searchParams.set('note', noteId);
     }
     history.replaceState(null, '', url.toString());
   }
 
-  // Toast helper
-  function showToast(message, duration = 2000) {
+  function makePreview(content) {
+    const cleaned = String(content || '').replace(/\s+/g, ' ').trim();
+    return cleaned.length > 80 ? cleaned.slice(0, 80) + '…' : cleaned;
+  }
+
+  // ---------- Local Static Mode Store (for AWS Amplify static preview before backend is attached) ----------
+  function loadLocalStore() {
+    try {
+      const raw = localStorage.getItem(LOCAL_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && parsed.default) {
+          return parsed;
+        }
+      }
+    } catch {
+      // ignore corrupted local store
+    }
+    const now = Date.now();
+    const initial = {
+      default: {
+        id: 'default',
+        title: '共享记事本',
+        content:
+          '欢迎来到 SyncPad（AWS Amplify 静态预览版）！\n\n' +
+          '当前页面运行在纯前端静态模式，文字会自动保存在你的本机浏览器中。\n' +
+          '• 你可以直接体验编辑、新建多个记事本、Ctrl+S 历史快照、深色主题、导入导出等全部界面功能\n' +
+          '• 等你在 AWS 服务器部署好同步后端后，点击右上角「多端同步」填入后端地址（如 https://note.ttlink.asia），即可立即开启多端实时同步\n',
+        version: 1,
+        createdAt: now,
+        updatedAt: now,
+        history: [],
+      },
+    };
+    saveLocalStore(initial);
+    return initial;
+  }
+
+  function saveLocalStore(store) {
+    try {
+      localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(store));
+    } catch {
+      // ignore quota error
+    }
+  }
+
+  function localListSummaries(store) {
+    return Object.values(store)
+      .sort((a, b) => {
+        if (a.id === 'default') return -1;
+        if (b.id === 'default') return 1;
+        return b.updatedAt - a.updatedAt;
+      })
+      .map((n) => ({
+        id: n.id,
+        title: n.title,
+        version: n.version,
+        createdAt: n.createdAt,
+        updatedAt: n.updatedAt,
+        length: (n.content || '').length,
+        preview: makePreview(n.content),
+      }));
+  }
+
+  function enterLocalMode() {
+    state.localMode = true;
+    if (state.eventSource) {
+      state.eventSource.close();
+      state.eventSource = null;
+    }
+    clearTimeout(state.reconnectTimer);
+    localModeBanner.classList.remove('hidden');
+    typingBanner.classList.add('hidden');
+    state.presence = { onlineCount: 1, perNote: { [state.currentNoteId]: 1 } };
+
+    const store = loadLocalStore();
+    state.notes = localListSummaries(store);
+    const target = store[state.currentNoteId] || store.default;
+    renderCurrentNote(target);
+    setSyncStatus('connecting', '本地模式');
+    onlineCountText.textContent = '本地静态模式';
+    noteOnlineText.textContent = '仅本机浏览器保存';
+  }
+
+  // ---------- Utilities ----------
+  function showToast(message, duration = 2200) {
     toastEl.textContent = message;
     toastEl.classList.remove('hidden');
     clearTimeout(state.toastTimer);
@@ -132,7 +252,6 @@
     }, duration);
   }
 
-  // Copy text (works on both HTTPS and HTTP LAN)
   async function copyText(text) {
     if (navigator.clipboard && window.isSecureContext) {
       try {
@@ -160,16 +279,19 @@
     return ok;
   }
 
-  // API fetch wrapper
   async function apiFetch(path, options = {}) {
     const headers = Object.assign({ 'Content-Type': 'application/json' }, options.headers || {});
     if (state.accessToken) {
       headers['X-Access-Token'] = state.accessToken;
     }
-    const res = await fetch(path, Object.assign({}, options, { headers }));
+    const res = await fetch(apiUrl(path), Object.assign({}, options, { headers }));
     if (res.status === 401) {
       openAuthModal('访问口令无效或未提供，请重新输入');
       throw new Error('Unauthorized');
+    }
+    const contentType = res.headers.get('content-type') || '';
+    if (!contentType.includes('application/json')) {
+      throw Object.assign(new Error('NoBackend'), { isStaticHost: true, status: res.status });
     }
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
@@ -178,7 +300,6 @@
     return data;
   }
 
-  // Status badge
   function setSyncStatus(mode, text) {
     syncStatus.className = `status-badge status-${mode}`;
     syncStatusText.textContent = text;
@@ -214,6 +335,11 @@
   }
 
   function updatePresenceUI() {
+    if (state.localMode) {
+      onlineCountText.textContent = '本地静态模式';
+      noteOnlineText.textContent = '仅本机浏览器保存';
+      return;
+    }
     const total = state.presence.onlineCount || 1;
     onlineCountText.textContent = `${total} 台设备在线`;
     const currentNoteOnline = (state.presence.perNote && state.presence.perNote[state.currentNoteId]) || 1;
@@ -254,12 +380,14 @@
       titleSpan.textContent = note.title || '未命名记事本';
       top.appendChild(titleSpan);
 
-      const activeDevices = (state.presence.perNote && state.presence.perNote[note.id]) || 0;
-      if (activeDevices > 0) {
-        const badge = document.createElement('span');
-        badge.className = 'note-item-badge';
-        badge.textContent = `${activeDevices} 在线`;
-        top.appendChild(badge);
+      if (!state.localMode) {
+        const activeDevices = (state.presence.perNote && state.presence.perNote[note.id]) || 0;
+        if (activeDevices > 0) {
+          const badge = document.createElement('span');
+          badge.className = 'note-item-badge';
+          badge.textContent = `${activeDevices} 在线`;
+          top.appendChild(badge);
+        }
       }
 
       const preview = document.createElement('div');
@@ -283,7 +411,6 @@
     }
   }
 
-  // Smart cursor-preserving text update when another device edits the note
   function applyRemoteTextPreservingCursor(newText) {
     const oldText = editor.value;
     if (oldText === newText) return;
@@ -292,14 +419,12 @@
     const selEnd = editor.selectionEnd;
     const scrollTop = editor.scrollTop;
 
-    // Find common prefix
     let prefix = 0;
     const minLen = Math.min(oldText.length, newText.length);
     while (prefix < minLen && oldText.charCodeAt(prefix) === newText.charCodeAt(prefix)) {
       prefix++;
     }
 
-    // Find common suffix
     let suffix = 0;
     while (
       suffix < minLen - prefix &&
@@ -327,7 +452,7 @@
       try {
         editor.setSelectionRange(nextStart, nextEnd);
       } catch {
-        // Ignore if input doesn't support selection
+        // ignore
       }
     }
     editor.scrollTop = scrollTop;
@@ -377,41 +502,53 @@
     document.title = `${note.title || '共享记事本'} — SyncPad`;
     deleteNoteBtn.classList.toggle('hidden', note.id === 'default');
 
-    // Check if there is an unsynced local draft newer than server
-    const draftRaw = localStorage.getItem(draftKey(note.id));
-    if (draftRaw) {
-      try {
-        const draft = JSON.parse(draftRaw);
-        if (draft && typeof draft.content === 'string' && draft.updatedAt > note.updatedAt && draft.content !== note.content) {
-          editor.value = draft.content;
-          state.hasUnsavedChanges = true;
-          updateStats();
-          scheduleSave(150);
-          return;
+    if (!state.localMode) {
+      const draftRaw = localStorage.getItem(draftKey(note.id));
+      if (draftRaw) {
+        try {
+          const draft = JSON.parse(draftRaw);
+          if (draft && typeof draft.content === 'string' && draft.updatedAt > note.updatedAt && draft.content !== note.content) {
+            editor.value = draft.content;
+            state.hasUnsavedChanges = true;
+            updateStats();
+            scheduleSave(150);
+            return;
+          }
+        } catch {
+          // ignore
         }
-      } catch {
-        // ignore corrupted draft
+        localStorage.removeItem(draftKey(note.id));
       }
-      localStorage.removeItem(draftKey(note.id));
     }
 
     editor.value = note.content || '';
     state.hasUnsavedChanges = false;
     versionInfo.textContent = `v${note.version || 1}`;
-    lastSavedText.textContent = `已保存 ${formatTime(note.updatedAt)}`;
-    setSyncStatus('synced', '已同步');
+    lastSavedText.textContent = `${state.localMode ? '已存本机' : '已保存'} ${formatTime(note.updatedAt)}`;
+    setSyncStatus(state.localMode ? 'connecting' : 'synced', state.localMode ? '本地模式' : '已同步');
     updateStats();
     updatePresenceUI();
     renderNoteList();
   }
 
   async function loadNotesList() {
+    if (state.localMode) {
+      state.notes = localListSummaries(loadLocalStore());
+      renderNoteList();
+      return;
+    }
     const data = await apiFetch('/api/notes');
     state.notes = data.notes || [];
     renderNoteList();
   }
 
   async function loadNote(noteId, autoCreate = false) {
+    if (state.localMode) {
+      const store = loadLocalStore();
+      const target = store[noteId] || store.default;
+      renderCurrentNote(target);
+      return;
+    }
     const query = autoCreate ? '?create=1' : '';
     try {
       const data = await apiFetch(`/api/notes/${encodeURIComponent(noteId)}${query}`);
@@ -439,6 +576,7 @@
   }
 
   function notifyPresence(noteId) {
+    if (state.localMode) return;
     apiFetch('/api/presence', {
       method: 'POST',
       body: JSON.stringify({ clientId, noteId }),
@@ -452,10 +590,83 @@
     }, delay);
   }
 
+  function saveLocalNote({ forceSnapshot = false } = {}) {
+    const store = loadLocalStore();
+    const noteId = state.currentNoteId;
+    const note = store[noteId];
+    if (!note) return;
+
+    const prevContent = note.content || '';
+    const nextContent = editor.value;
+    const nextTitle = noteTitleInput.value.trim() || '未命名记事本';
+    let changed = false;
+
+    if (nextTitle !== note.title) {
+      note.title = nextTitle;
+      changed = true;
+    }
+    if (nextContent !== prevContent) {
+      const largeDeletion =
+        prevContent.length - nextContent.length >= 30 ||
+        (nextContent.length === 0 && prevContent.trim().length > 0);
+      if (largeDeletion) {
+        note.history = note.history || [];
+        note.history.push({
+          id: 'snap-' + Date.now().toString(36),
+          version: note.version,
+          savedAt: Date.now(),
+          reason: 'before_delete',
+          content: prevContent,
+        });
+        if (note.history.length > 20) note.history = note.history.slice(-20);
+      }
+      note.content = nextContent;
+      changed = true;
+    }
+
+    if (changed) {
+      note.version = (note.version || 1) + 1;
+      note.updatedAt = Date.now();
+    }
+
+    if (forceSnapshot && note.content.length > 0) {
+      note.history = note.history || [];
+      const last = note.history[note.history.length - 1];
+      if (!last || last.content !== note.content) {
+        note.history.push({
+          id: 'snap-' + Date.now().toString(36),
+          version: note.version,
+          savedAt: Date.now(),
+          reason: 'manual',
+          content: note.content,
+        });
+        if (note.history.length > 20) note.history = note.history.slice(-20);
+      }
+    }
+
+    saveLocalStore(store);
+    state.currentNote = note;
+    state.notes = localListSummaries(store);
+    state.hasUnsavedChanges = false;
+    versionInfo.textContent = `v${note.version}`;
+    lastSavedText.textContent = `已存本机 ${formatTime(note.updatedAt)}`;
+    document.title = `${note.title} — SyncPad`;
+    setSyncStatus('connecting', forceSnapshot ? '已存本机快照' : '本地模式');
+    renderNoteList();
+    if (forceSnapshot) {
+      showToast('已保存到本机历史快照');
+    }
+  }
+
   async function saveCurrentNote({ forceSnapshot = false, immediate = false } = {}) {
     if (!state.currentNote) return;
     if (state.isComposing && !immediate) {
       scheduleSave(SAVE_DEBOUNCE_MS);
+      return;
+    }
+
+    if (state.localMode) {
+      saveLocalNote({ forceSnapshot });
       return;
     }
 
@@ -491,7 +702,6 @@
         document.title = `${data.note.title} — SyncPad`;
       }
 
-      // Only clear unsaved flag if editor hasn't changed while request was in flight
       if (editor.value === content) {
         state.hasUnsavedChanges = false;
         localStorage.removeItem(draftKey(noteId));
@@ -517,6 +727,7 @@
   }
 
   function sendTypingSignal() {
+    if (state.localMode) return;
     const now = Date.now();
     if (now - state.lastTypingSentAt < TYPING_THROTTLE_MS) return;
     state.lastTypingSentAt = now;
@@ -526,13 +737,16 @@
     }).catch(() => {});
   }
 
-  // Flush unsaved draft when tab closes or mobile browser backgrounds
   function flushOnExit() {
     if (!state.hasUnsavedChanges || !state.currentNote) return;
+    if (state.localMode) {
+      saveLocalNote();
+      return;
+    }
     const headers = { 'Content-Type': 'application/json' };
     if (state.accessToken) headers['X-Access-Token'] = state.accessToken;
     try {
-      fetch(`/api/notes/${encodeURIComponent(state.currentNoteId)}`, {
+      fetch(apiUrl(`/api/notes/${encodeURIComponent(state.currentNoteId)}`), {
         method: 'PUT',
         headers,
         keepalive: true,
@@ -549,6 +763,7 @@
 
   // SSE Real-time Event Stream
   function connectSSE() {
+    if (state.localMode) return;
     if (state.eventSource) {
       state.eventSource.close();
       state.eventSource = null;
@@ -564,7 +779,7 @@
       params.set('token', state.accessToken);
     }
 
-    const es = new EventSource(`/api/events?${params.toString()}`);
+    const es = new EventSource(apiUrl(`/api/events?${params.toString()}`));
     state.eventSource = es;
 
     es.addEventListener('connected', (ev) => {
@@ -582,7 +797,6 @@
       if (state.hasUnsavedChanges) {
         saveCurrentNote();
       } else if (state.currentNote) {
-        // Re-sync in case updates occurred while disconnected
         loadNote(state.currentNoteId, false).catch(() => {});
       }
       setSyncStatus('synced', '已实时连接');
@@ -672,20 +886,43 @@
   }
 
   async function openShareModal() {
-    try {
-      const info = await apiFetch('/api/info');
-      state.serverInfo = info;
-    } catch {
-      // use cached info
+    backendUrlInput.value = state.apiBase || '';
+    backendTokenInput.value = state.accessToken || '';
+    backendModeTag.textContent = state.localMode
+      ? '本地静态模式'
+      : state.apiBase
+        ? '已连接远程后端'
+        : '同域实时同步';
+
+    if (!state.localMode) {
+      try {
+        const info = await apiFetch('/api/info');
+        state.serverInfo = info;
+      } catch {
+        // ignore
+      }
     }
 
     sharePortText.textContent = state.serverInfo.port || location.port || '3000';
+    sharePortTip.classList.toggle('hidden', state.localMode || Boolean(state.apiBase));
     shareUrlList.innerHTML = '';
 
-    const suffix = state.currentNoteId === 'default' ? '' : `/?note=${encodeURIComponent(state.currentNoteId)}`;
-    const urls = new Set([location.origin + suffix]);
-    for (const u of state.serverInfo.urls || []) {
-      urls.add(u.replace(/\/$/, '') + suffix);
+    const shareUrl = new URL(location.href);
+    if (state.currentNoteId === 'default') {
+      shareUrl.searchParams.delete('note');
+    } else {
+      shareUrl.searchParams.set('note', state.currentNoteId);
+    }
+    if (state.apiBase && state.apiBase !== normalizeBaseUrl(buildConfig.apiBaseUrl)) {
+      shareUrl.searchParams.set('api', state.apiBase);
+    }
+
+    const urls = new Set([shareUrl.toString()]);
+    if (!state.localMode && !state.apiBase) {
+      const suffix = state.currentNoteId === 'default' ? '' : `/?note=${encodeURIComponent(state.currentNoteId)}`;
+      for (const u of state.serverInfo.urls || []) {
+        urls.add(u.replace(/\/$/, '') + suffix);
+      }
     }
 
     for (const urlStr of urls) {
@@ -715,8 +952,25 @@
     historyList.innerHTML = '<div class="history-empty">加载中…</div>';
     openModal(historyModal);
     try {
-      const data = await apiFetch(`/api/notes/${encodeURIComponent(state.currentNoteId)}`);
-      const history = (data.note && data.note.history) ? [...data.note.history].reverse() : [];
+      let history = [];
+      if (state.localMode) {
+        const store = loadLocalStore();
+        const note = store[state.currentNoteId];
+        history = (note && note.history)
+          ? [...note.history].reverse().map((h) => ({
+              id: h.id,
+              version: h.version,
+              savedAt: h.savedAt,
+              reason: h.reason,
+              length: (h.content || '').length,
+              preview: makePreview(h.content),
+            }))
+          : [];
+      } else {
+        const data = await apiFetch(`/api/notes/${encodeURIComponent(state.currentNoteId)}`);
+        history = (data.note && data.note.history) ? [...data.note.history].reverse() : [];
+      }
+
       historyList.innerHTML = '';
       if (history.length === 0) {
         historyList.innerHTML = '<div class="history-empty">暂无历史快照（按 Ctrl+S 可立即创建一个快照）</div>';
@@ -753,6 +1007,28 @@
         restoreBtn.textContent = '恢复此版本';
         restoreBtn.addEventListener('click', async () => {
           if (!confirm(`确定恢复到版本 v${snap.version} 吗？当前内容也会先自动备份到历史中。`)) return;
+          if (state.localMode) {
+            const store = loadLocalStore();
+            const note = store[state.currentNoteId];
+            const found = note && (note.history || []).find((h) => h.id === snap.id);
+            if (!found) return;
+            note.history.push({
+              id: 'snap-' + Date.now().toString(36),
+              version: note.version,
+              savedAt: Date.now(),
+              reason: 'before_restore',
+              content: note.content,
+            });
+            note.content = found.content;
+            note.version += 1;
+            note.updatedAt = Date.now();
+            saveLocalStore(store);
+            state.notes = localListSummaries(store);
+            renderCurrentNote(note);
+            closeModal(historyModal);
+            showToast(`已恢复到版本 v${snap.version}`);
+            return;
+          }
           try {
             await apiFetch(`/api/notes/${encodeURIComponent(state.currentNoteId)}/restore`, {
               method: 'POST',
@@ -792,7 +1068,6 @@
     fontToggleBtn.classList.toggle('active', isMono);
   }
 
-  // Sidebar responsive toggle
   function isMobile() {
     return window.innerWidth <= 768;
   }
@@ -812,7 +1087,6 @@
     }
   }
 
-  // Export helper
   function downloadFile(ext) {
     const title = (noteTitleInput.value.trim() || 'shared-note').replace(/[\\/:*?"<>|]/g, '_');
     const blob = new Blob([editor.value || ''], { type: 'text/plain;charset=utf-8' });
@@ -843,14 +1117,16 @@
   function onEditorInput() {
     updateStats();
     state.hasUnsavedChanges = true;
-    setSyncStatus('syncing', '等待同步…');
-    try {
-      localStorage.setItem(
-        draftKey(state.currentNoteId),
-        JSON.stringify({ content: editor.value, updatedAt: Date.now() })
-      );
-    } catch {
-      // ignore storage quota errors
+    setSyncStatus('syncing', state.localMode ? '保存中…' : '等待同步…');
+    if (!state.localMode) {
+      try {
+        localStorage.setItem(
+          draftKey(state.currentNoteId),
+          JSON.stringify({ content: editor.value, updatedAt: Date.now() })
+        );
+      } catch {
+        // ignore
+      }
     }
     if (!state.isComposing) {
       sendTypingSignal();
@@ -860,7 +1136,6 @@
 
   editor.addEventListener('input', onEditorInput);
 
-  // Support Tab indentation cleanly inside textarea
   editor.addEventListener('keydown', (e) => {
     if (e.key === 'Tab') {
       e.preventDefault();
@@ -887,7 +1162,6 @@
     }
   });
 
-  // Global keyboard shortcuts
   window.addEventListener('keydown', (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
       e.preventDefault();
@@ -903,7 +1177,7 @@
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') {
       flushOnExit();
-    } else if (document.visibilityState === 'visible' && state.currentNote) {
+    } else if (document.visibilityState === 'visible' && state.currentNote && !state.localMode) {
       if (!state.hasUnsavedChanges) {
         loadNote(state.currentNoteId, false).catch(() => {});
       }
@@ -917,6 +1191,28 @@
   newNoteBtn.addEventListener('click', async () => {
     const title = prompt('请输入新记事本名称：', `记事本 ${state.notes.length + 1}`);
     if (title === null) return;
+    if (state.localMode) {
+      const store = loadLocalStore();
+      const id = 'note-' + Math.random().toString(36).slice(2, 10);
+      const now = Date.now();
+      const note = {
+        id,
+        title: title.trim() || '未命名记事本',
+        content: '',
+        version: 1,
+        createdAt: now,
+        updatedAt: now,
+        history: [],
+      };
+      store[id] = note;
+      saveLocalStore(store);
+      state.notes = localListSummaries(store);
+      renderCurrentNote(note);
+      closeMobileSidebar();
+      editor.focus();
+      showToast('已创建新记事本');
+      return;
+    }
     try {
       const data = await apiFetch('/api/notes', {
         method: 'POST',
@@ -945,6 +1241,39 @@
   historyBtn.addEventListener('click', openHistoryModal);
   shareBtn.addEventListener('click', openShareModal);
   shareBtnSidebar.addEventListener('click', openShareModal);
+  openBackendConfigBtn.addEventListener('click', openShareModal);
+
+  backendConfigForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const urlVal = normalizeBaseUrl(backendUrlInput.value);
+    const tokenVal = backendTokenInput.value.trim();
+
+    if (urlVal) {
+      localStorage.setItem('syncpad:apiBase', urlVal);
+    } else {
+      localStorage.removeItem('syncpad:apiBase');
+    }
+    if (tokenVal) {
+      localStorage.setItem('syncpad:token', tokenVal);
+    } else {
+      localStorage.removeItem('syncpad:token');
+    }
+
+    state.apiBase = urlVal || normalizeBaseUrl(buildConfig.apiBaseUrl);
+    state.accessToken = tokenVal;
+    closeModal(shareModal);
+    showToast('正在连接同步后端…');
+    await bootstrap();
+  });
+
+  clearBackendBtn.addEventListener('click', async () => {
+    localStorage.removeItem('syncpad:apiBase');
+    localStorage.removeItem('syncpad:token');
+    state.apiBase = normalizeBaseUrl(buildConfig.apiBaseUrl);
+    state.accessToken = '';
+    closeModal(shareModal);
+    await bootstrap();
+  });
 
   fontToggleBtn.addEventListener('click', () => {
     const next = !editor.classList.contains('mono');
@@ -1019,6 +1348,15 @@
     moreMenu.classList.add('hidden');
     if (state.currentNoteId === 'default') return;
     if (!confirm(`确定永久删除「${state.currentNote?.title || state.currentNoteId}」吗？`)) return;
+    if (state.localMode) {
+      const store = loadLocalStore();
+      delete store[state.currentNoteId];
+      saveLocalStore(store);
+      state.notes = localListSummaries(store);
+      renderCurrentNote(store.default);
+      showToast('记事本已删除');
+      return;
+    }
     try {
       await apiFetch(`/api/notes/${encodeURIComponent(state.currentNoteId)}`, { method: 'DELETE' });
       showToast('记事本已删除');
@@ -1068,8 +1406,16 @@
     initAppearance();
     setSyncStatus('connecting', '连接中…');
 
+    // If built for static hosting (e.g. AWS Amplify) with no backend configured yet, go straight to local mode
+    if (buildConfig.staticModeHint && !state.apiBase) {
+      enterLocalMode();
+      return;
+    }
+
     try {
       const info = await apiFetch('/api/info');
+      state.localMode = false;
+      localModeBanner.classList.add('hidden');
       state.serverInfo = info;
       if (info.authRequired && !info.authorized) {
         openAuthModal();
@@ -1079,10 +1425,13 @@
       await loadNote(state.currentNoteId, state.currentNoteId !== 'default');
       connectSSE();
     } catch (err) {
-      if (err.message !== 'Unauthorized') {
-        setSyncStatus('offline', '无法连接服务器');
-        showToast('连接服务器失败，请确认服务已启动', 3500);
+      if (err.message === 'Unauthorized') return;
+      if (err.isStaticHost || !state.apiBase) {
+        enterLocalMode();
+        return;
       }
+      enterLocalMode();
+      showToast('无法连接配置的同步后端，已切换为本地模式', 3200);
     }
   }
 

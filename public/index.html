@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>SyncPad — 实时同步共享记事本</title>
-  <link rel="stylesheet" href="/style.css" />
+  <link rel="stylesheet" href="./style.css" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -84,6 +84,12 @@
         <input id="fileImportInput" type="file" accept=".txt,.md,.json,.csv,.log,text/*" class="hidden" />
       </header>
 
+      <!-- 纯静态本地模式提示条 -->
+      <div id="localModeBanner" class="local-banner hidden" role="status">
+        <span>当前为静态页面本地模式（内容仅保存在本机浏览器）。部署后端后即可开启多端实时同步。</span>
+        <button id="openBackendConfigBtn" type="button" class="btn btn-primary btn-sm">配置同步后端</button>
+      </div>
+
       <!-- 实时协同输入提示条 -->
       <div id="typingBanner" class="typing-banner hidden" aria-live="polite">
         <span class="typing-dots"><span></span><span></span><span></span></span>
@@ -127,11 +133,41 @@
         <button class="icon-btn modal-close" data-close="shareModal" aria-label="关闭">&times;</button>
       </div>
       <div class="modal-body">
+        <div class="backend-config-box">
+          <div class="backend-config-title">
+            <span>同步后端服务地址</span>
+            <span id="backendModeTag" class="history-tag">同域默认</span>
+          </div>
+          <p class="modal-desc small">
+            如果你通过 AWS Amplify 单独托管了前端，请填入后端同步服务地址（如 <code>https://note.ttlink.asia</code>）；前后端同域部署时留空即可。
+          </p>
+          <form id="backendConfigForm" class="backend-form">
+            <input
+              id="backendUrlInput"
+              type="url"
+              placeholder="例如 https://note.ttlink.asia（留空表示同域）"
+              autocomplete="off"
+            />
+            <input
+              id="backendTokenInput"
+              type="password"
+              placeholder="访问口令 ACCESS_TOKEN（若后端未开启可留空）"
+              autocomplete="off"
+            />
+            <div class="backend-form-actions">
+              <button type="submit" class="btn btn-primary btn-sm">保存并连接</button>
+              <button id="clearBackendBtn" type="button" class="btn btn-ghost btn-sm">恢复默认</button>
+            </div>
+          </form>
+        </div>
+
+        <hr class="modal-divider" />
+
         <p class="modal-desc">
-          在手机、平板或其他电脑的浏览器中打开下方任意地址（需在同一 Wi-Fi / 局域网，或已部署到公网），即可实时同步当前记事本：
+          在手机、平板或其他电脑的浏览器中打开下方任意地址即可实时同步当前记事本：
         </p>
         <div id="shareUrlList" class="url-list"></div>
-        <div class="modal-tip">
+        <div id="sharePortTip" class="modal-tip">
           <strong>提示：</strong>如果其他设备无法访问局域网地址，请检查当前电脑防火墙是否放行端口 <code id="sharePortText">3000</code>。
         </div>
       </div>
@@ -172,6 +208,7 @@
   <!-- 轻提示 Toast -->
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-  <script src="/app.js"></script>
+  <script src="./config.js"></script>
+  <script src="./app.js"></script>
 </body>
 </html>

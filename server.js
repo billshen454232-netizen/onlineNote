@@ -13,6 +13,10 @@ const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(__dirname, 'data
 const NOTES_DIR = path.join(DATA_DIR, 'notes');
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const ACCESS_TOKEN = (process.env.ACCESS_TOKEN || '').trim();
+const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || '*')
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean);
 const MAX_BODY_BYTES = 5 * 1024 * 1024; // 5 MB
 const MAX_HISTORY = 30;
 const HEARTBEAT_MS = 20000;
@@ -257,6 +261,20 @@ function checkAuth(req, urlObj) {
   const authHeader = req.headers.authorization || '';
   const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
   return headerToken === ACCESS_TOKEN || queryToken === ACCESS_TOKEN || bearerToken === ACCESS_TOKEN;
+}
+
+function applyCorsHeaders(req, res) {
+  const origin = req.headers.origin;
+  if (!origin) return;
+  if (ALLOWED_ORIGINS.includes('*')) {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+  } else if (ALLOWED_ORIGINS.includes(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+  }
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Access-Token');
+  res.setHeader('Access-Control-Max-Age', '86400');
 }
 
 function sendJson(res, statusCode, body) {
@@ -681,6 +699,12 @@ async function handleApi(req, res, urlObj) {
 
 const server = http.createServer(async (req, res) => {
   try {
+    applyCorsHeaders(req, res);
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
     const urlObj = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
     if (urlObj.pathname === '/health' && (req.method === 'GET' || req.method === 'HEAD')) {
       sendJson(res, 200, {

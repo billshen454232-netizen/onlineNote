@@ -473,6 +473,20 @@ body {
   margin: 5px 4px;
 }
 
+/* Local static mode banner */
+.local-banner {
+  background: var(--warning-soft);
+  color: var(--text);
+  font-size: 12.5px;
+  padding: 7px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  border-bottom: 1px solid var(--border);
+}
+
 /* Typing banner */
 .typing-banner {
   background: var(--accent-soft);
@@ -627,6 +641,60 @@ body {
   margin: 0 0 14px;
   color: var(--text-secondary);
   font-size: 13.5px;
+}
+
+.modal-desc.small {
+  font-size: 12.5px;
+  margin-bottom: 10px;
+}
+
+.modal-divider {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 16px 0;
+}
+
+.backend-config-box {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 12px;
+}
+
+.backend-config-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-weight: 600;
+  font-size: 13.5px;
+  margin-bottom: 6px;
+}
+
+.backend-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.backend-form input {
+  width: 100%;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  outline: none;
+}
+
+.backend-form input:focus {
+  border-color: var(--accent);
+}
+
+.backend-form-actions {
+  display: flex;
+  gap: 8px;
 }
 
 .url-list {
